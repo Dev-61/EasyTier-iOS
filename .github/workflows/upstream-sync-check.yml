@@ -53,9 +53,11 @@ jobs:
 
           FORK_ET_DEP="$(grep -E '^easytier\s*=' Core/Cargo.toml || echo 'unknown')"
           UPSTREAM_ET_DEP="$(git show "upstream/${UPSTREAM_BRANCH}:Core/Cargo.toml" | grep -E '^easytier\s*=' || echo 'unknown')"
+          FORK_PREVIEW_DEP="$( [ -f CorePreview/Cargo.toml ] && grep -E '^easytier\s*=' CorePreview/Cargo.toml || echo 'none' )"
+          UPSTREAM_PREVIEW_DEP="$(git show "upstream/${UPSTREAM_BRANCH}:CorePreview/Cargo.toml" 2>/dev/null | grep -E '^easytier\s*=' || echo 'none')"
 
           ET_UPGRADED="false"
-          if [ "${FORK_ET_DEP}" != "${UPSTREAM_ET_DEP}" ]; then
+          if [ "${FORK_ET_DEP}" != "${UPSTREAM_ET_DEP}" ] || [ "${FORK_PREVIEW_DEP}" != "${UPSTREAM_PREVIEW_DEP}" ]; then
             ET_UPGRADED="true"
           fi
 
@@ -70,9 +72,13 @@ jobs:
             echo "- Upstream \`EasyTier/EasyTier-iOS@${UPSTREAM_BRANCH}\`: \`${UPSTREAM_SHA}\` (新提交数: **${AHEAD_COUNT}**)"
             echo "- Fork \`Core/Cargo.toml\`: \`${FORK_ET_DEP}\`"
             echo "- Upstream \`Core/Cargo.toml\`: \`${UPSTREAM_ET_DEP}\`"
+            if [ "${FORK_PREVIEW_DEP}" != "none" ] || [ "${UPSTREAM_PREVIEW_DEP}" != "none" ]; then
+              echo "- Fork \`CorePreview/Cargo.toml\`: \`${FORK_PREVIEW_DEP}\`"
+              echo "- Upstream \`CorePreview/Cargo.toml\`: \`${UPSTREAM_PREVIEW_DEP}\`"
+            fi
             if [ "${ET_UPGRADED}" = "true" ]; then
               echo
-              echo "> ⚠️ **注意：上游 \`Core/Cargo.toml\` 的 EasyTier 内核依赖已发生变化！请确认是否已升至 ≥2.7.x 及 App Store 发布情况。**"
+              echo "> ⚠️ **注意：上游 EasyTier 内核依赖已发生变化（含 Core / CorePreview）！请确认是否已引入 ≥2.7.x 及 App Store 发布情况。**"
             fi
           } >> "${GITHUB_STEP_SUMMARY}"
 
@@ -82,7 +88,7 @@ jobs:
           fi
 
           COMMIT_LIST="$(git log --no-merges --pretty=format:'- `%h` %ad %s' --date=short "HEAD..upstream/${UPSTREAM_BRANCH}")"
-          DIFF_STAT="$(git diff --stat "HEAD..upstream/${UPSTREAM_BRANCH}")"
+          DIFF_STAT="$(git diff --stat "HEAD...upstream/${UPSTREAM_BRANCH}")"
           COMPARE_URL="https://github.com/${GITHUB_REPOSITORY}/compare/main...EasyTier:EasyTier-iOS:${UPSTREAM_BRANCH}"
 
           REPORT_FILE="${RUNNER_TEMP}/sync-report.md"
@@ -90,27 +96,47 @@ jobs:
 
           MERGE_STATUS="clean"
           CONFLICTS=""
+          PUSH_ERROR=""
           if git merge --no-commit --no-ff "upstream/${UPSTREAM_BRANCH}" >/dev/null 2>&1; then
             git commit -m "chore: merge upstream EasyTier/EasyTier-iOS@${UPSTREAM_SHA}"
-            git push --force-with-lease origin "${SYNC_BRANCH}" || git push --force origin "${SYNC_BRANCH}"
+            if ! PUSH_ERROR="$( (git push --force-with-lease origin "${SYNC_BRANCH}" || git push --force origin "${SYNC_BRANCH}") 2>&1 )"; then
+              MERGE_STATUS="push_failed"
+              echo "::warning::Failed to push ${SYNC_BRANCH} (often caused by upstream workflow file changes without 'workflows' token scope): ${PUSH_ERROR}"
+            fi
           else
             MERGE_STATUS="conflict"
             CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
             git merge --abort || true
           fi
 
+          case "${MERGE_STATUS}" in
+            clean)
+              MERGE_STATUS_TEXT="✅ 无冲突（已推送到分支 \`${SYNC_BRANCH}\`）"
+              ;;
+            push_failed)
+              MERGE_STATUS_TEXT="⚠️ 试合并无冲突，但自动推送 \`${SYNC_BRANCH}\` 失败（通常是上游修改了 \`.github/workflows/\`，需本地合并推送）"
+              ;;
+            *)
+              MERGE_STATUS_TEXT="⚠️ 存在冲突（需人工处理）"
+              ;;
+          esac
+
           {
             echo "## 中央仓库更新对比报告"
             echo
             echo "- **中央仓库**：\`EasyTier/EasyTier-iOS@${UPSTREAM_BRANCH}\` (\`${UPSTREAM_SHA}\`)"
             echo "- **新增提交数**：${AHEAD_COUNT}"
-            echo "- **自动试合并结果**：$([ "${MERGE_STATUS}" = "clean" ] && echo "✅ 无冲突（已推送到分支 \`${SYNC_BRANCH}\`）" || echo "⚠️ 存在冲突（需人工处理）")"
+            echo "- **自动试合并结果**：${MERGE_STATUS_TEXT}"
             echo "- **内核版本对比**："
-            echo "  - Fork：\`${FORK_ET_DEP}\`"
-            echo "  - Upstream：\`${UPSTREAM_ET_DEP}\`"
+            echo "  - Fork \`Core\`：\`${FORK_ET_DEP}\`"
+            echo "  - Upstream \`Core\`：\`${UPSTREAM_ET_DEP}\`"
+            if [ "${FORK_PREVIEW_DEP}" != "none" ] || [ "${UPSTREAM_PREVIEW_DEP}" != "none" ]; then
+              echo "  - Fork \`CorePreview\`：\`${FORK_PREVIEW_DEP}\`"
+              echo "  - Upstream \`CorePreview\`：\`${UPSTREAM_PREVIEW_DEP}\`"
+            fi
             if [ "${ET_UPGRADED}" = "true" ]; then
               echo
-              echo "> ⚠️ **上游已更新 EasyTier 内核依赖！** 如果已升级到 \`≥2.7.x\`，请评估与现网 \`ly\`（2.6.4）的协议兼容性及 App Store 官方版是否已可直接用凭据入网。"
+              echo "> ⚠️ **上游已更新 EasyTier 内核依赖！** 如果已升级或新增 \`≥2.7.x\` 内核，请评估与现网 \`ly\`（2.6.4）的协议兼容性及 App Store 官方版是否已可直接用凭据入网。"
             fi
             echo
             echo "### 上游新增提交"
@@ -120,6 +146,13 @@ jobs:
               echo "### 冲突文件"
               echo '```text'
               echo "${CONFLICTS}"
+              echo '```'
+              echo
+            fi
+            if [ -n "${PUSH_ERROR}" ]; then
+              echo "### 自动推送失败详情"
+              echo '```text'
+              echo "${PUSH_ERROR}"
               echo '```'
               echo
             fi
@@ -139,8 +172,19 @@ jobs:
 
           upsert_issue() {
             local title="$1"
+            local has_issues
+            has_issues="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.has_issues' 2>/dev/null || echo 'false')"
+            if [ "${has_issues}" != "true" ]; then
+              echo "::warning::Repository Issues are disabled on ${GITHUB_REPOSITORY}; skipped creating/updating tracking issue '${title}'. Enable Issues in Settings -> General -> Features -> Issues, or check this run's Step Summary."
+              return 0
+            fi
+
             local existing
-            existing="$(gh issue list --state open --search "in:title \"[Upstream Sync]\"" --json number --jq '.[0].number // empty')"
+            if ! existing="$(gh issue list --state open --search "in:title \"[Upstream Sync]\"" --json number --jq '.[0].number // empty' 2>&1)"; then
+              echo "::warning::Unable to list issues (${existing}); skipped tracking issue update."
+              return 0
+            fi
+
             if [ -n "${existing}" ]; then
               gh issue edit "${existing}" --title "${title}" --body-file "${REPORT_FILE}"
               echo "Updated tracking issue #${existing}"
@@ -161,6 +205,8 @@ jobs:
                 upsert_issue "${PR_TITLE}"
               fi
             fi
+          elif [ "${MERGE_STATUS}" = "push_failed" ]; then
+            upsert_issue "[Upstream Sync] EasyTier/EasyTier-iOS@${UPSTREAM_SHA} (+${AHEAD_COUNT}，无冲突但自动推送受限)"
           else
             upsert_issue "[Upstream Sync] EasyTier/EasyTier-iOS@${UPSTREAM_SHA} (+${AHEAD_COUNT}，存在合并冲突)"
           fi
